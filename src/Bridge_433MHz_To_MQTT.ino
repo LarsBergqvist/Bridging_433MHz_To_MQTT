@@ -6,7 +6,7 @@
 //
 #include <Sensor433.h>
 #include <ESP8266WiFi.h>
-#include <PubSubClient.h>
+#include <MoonlightMQTT.h>
 #include "WIFI_and_broker_parameters.h"
 
 //
@@ -14,7 +14,8 @@
 //
 #define CLIENT_NAME "433Bridge"
 WiFiClient wifiClient;
-PubSubClient mqttClient(BROKER_IP,BROKER_PORT,wifiClient);
+moonlight::ArduinoTransport<WiFiClient> mqttTransport(wifiClient);
+moonlight::StaticClient<1024, 512> mqttClient(mqttTransport);
 
 //
 // 433MHz receiver setup
@@ -124,13 +125,21 @@ void BridgeToMQTT(Sensor433::ReceivedMessage message)
     connectToWiFiAndBroker();
   }
 
-  mqttClient.loop();
-
   publishFloatValue(pubValue,topics[sensorId]);
 }
 
 void loop()
 {
+  if (mqttClient.connected())
+  {
+    int16_t result = mqttClient.loop();
+    if (result < 0)
+    {
+      Serial.print("MQTT loop failed: ");
+      Serial.println(result);
+    }
+  }
+
   if (receiver.hasNewData())
   {
     Sensor433::ReceivedMessage message = receiver.getData();
@@ -151,11 +160,31 @@ void connectToWiFiAndBroker()
   Serial.println("Connected to WIFI!");
 
   Serial.println("Connecting to broker");
-  while (!mqttClient.connect(CLIENT_NAME))
+  moonlight::ConnectOptions options;
+  options.clientId = CLIENT_NAME;
+  options.keepAlive = 60;
+
+  while (true)
   {
-    Serial.print(".");
+    if (!wifiClient.connect(BROKER_IP, BROKER_PORT))
+    {
+      Serial.println("TCP connection failed; retrying");
+      delay(1000);
+      continue;
+    }
+
+    int16_t result = mqttClient.connect(options);
+    if (result == moonlight::OK)
+    {
+      break;
+    }
+
+    Serial.print("MQTT connection failed: ");
+    Serial.println(result);
+    wifiClient.stop();
     delay(1000);
   }
+
   Serial.println("Connected to broker!");
 }
 
@@ -183,5 +212,10 @@ void publishFloatValue(float value, const char* topic)
   Serial.println("Publishing a new value");
   ftoa(msg,value);
   Serial.println(msg);
-  mqttClient.publish(topic, msg);
+  int16_t result = mqttClient.publish(topic, msg);
+  if (result != moonlight::OK)
+  {
+    Serial.print("MQTT publish failed: ");
+    Serial.println(result);
+  }
 }
